@@ -1,18 +1,25 @@
-﻿using PaymentGateway.Api.Models.Responses;
+﻿using System.Collections.Concurrent;
+
+using PaymentGateway.Api.Models.Responses;
 
 namespace PaymentGateway.Api.Services;
 
-public class PaymentsRepository
+// Thread-safe in-memory store via lock striping; ValueTask avoids heap allocations on sync completions
+// while keeping the async + CancellationToken contract ready for PostgreSQL/SQL + Transactional Outbox in prod.
+public class PaymentsRepository : IPaymentsRepository
 {
-    public List<PostPaymentResponse> Payments = new();
-    
-    public void Add(PostPaymentResponse payment)
+    private readonly ConcurrentDictionary<Guid, PostPaymentResponse> _payments = new();
+
+    public ValueTask AddAsync(PostPaymentResponse payment, CancellationToken cancellationToken = default)
     {
-        Payments.Add(payment);
+        cancellationToken.ThrowIfCancellationRequested();
+        _payments[payment.Id] = payment;
+        return ValueTask.CompletedTask;
     }
 
-    public PostPaymentResponse Get(Guid id)
+    public ValueTask<PostPaymentResponse?> GetAsync(Guid id, CancellationToken cancellationToken = default)
     {
-        return Payments.FirstOrDefault(p => p.Id == id);
+        cancellationToken.ThrowIfCancellationRequested();
+        return ValueTask.FromResult(_payments.GetValueOrDefault(id));
     }
 }

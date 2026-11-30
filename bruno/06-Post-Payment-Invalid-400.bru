@@ -1,0 +1,22 @@
+meta {
+  name: 06 - Post Payment (Validation Error 400)
+  type: http
+  seq: 6
+}
+
+post {
+  url: {{baseUrl}}/api/payments
+  body: json
+  auth: none
+}
+
+body:json {
+  {
+    "cardNumber": "123",
+    "expiryMonth": 13,
+    "expiryYear": 2020,
+    "currency": "JPY",
+    "amount": 0,
+    "cvv": "1"
+  }
+}

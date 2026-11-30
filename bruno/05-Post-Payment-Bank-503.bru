@@ -1,0 +1,22 @@
+meta {
+  name: 05 - Post Payment (Bank 503 -> 502)
+  type: http
+  seq: 5
+}
+
+post {
+  url: {{baseUrl}}/api/payments
+  body: json
+  auth: none
+}
+
+body:json {
+  {
+    "cardNumber": "2222405343248870",
+    "expiryMonth": 12,
+    "expiryYear": 2027,
+    "currency": "EUR",
+    "amount": 500,
+    "cvv": "123"
+  }
+}

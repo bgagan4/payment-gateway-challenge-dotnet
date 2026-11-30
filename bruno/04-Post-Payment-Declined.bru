@@ -1,0 +1,22 @@
+meta {
+  name: 04 - Post Payment (Declined)
+  type: http
+  seq: 4
+}
+
+post {
+  url: {{baseUrl}}/api/payments
+  body: json
+  auth: none
+}
+
+body:json {
+  {
+    "cardNumber": "2222405343248872",
+    "expiryMonth": 12,
+    "expiryYear": 2027,
+    "currency": "USD",
+    "amount": 2500,
+    "cvv": "123"
+  }
+}

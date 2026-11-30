@@ -1,0 +1,11 @@
+meta {
+  name: 03 - Get Payment Details
+  type: http
+  seq: 3
+}
+
+get {
+  url: {{baseUrl}}/api/payments/{{paymentId}}
+  body: none
+  auth: none
+}

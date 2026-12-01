@@ -5,7 +5,11 @@ namespace PaymentGateway.Api.Services;
 
 public interface IPaymentService
 {
-    Task<ProcessPaymentResult> ProcessPaymentAsync(PostPaymentRequest request, CancellationToken cancellationToken = default);
+    Task<ProcessPaymentResult> ProcessPaymentAsync(
+        PostPaymentRequest request,
+        string? idempotencyKey = null,
+        CancellationToken cancellationToken = default);
+
     Task<GetPaymentResponse?> GetPaymentAsync(Guid id, CancellationToken cancellationToken = default);
 }
 
@@ -15,4 +19,5 @@ public interface IPaymentService
 public sealed record ProcessPaymentResult(
     bool IsValid,
     PostPaymentResponse? Payment,
-    IDictionary<string, string[]>? ValidationErrors);
+    IDictionary<string, string[]>? ValidationErrors,
+    bool IsIdempotentReplay = false);

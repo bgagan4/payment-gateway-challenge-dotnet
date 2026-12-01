@@ -13,19 +13,26 @@ namespace PaymentGateway.Api.Controllers;
 public class PaymentsController(IPaymentService paymentService) : ControllerBase
 {
     [HttpPost]
+    [ProducesResponseType(typeof(PostPaymentResponse), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(PostPaymentResponse), StatusCodes.Status201Created)]
     [ProducesResponseType(typeof(ValidationProblemDetails), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status502BadGateway)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status500InternalServerError)]
     public async Task<ActionResult<PostPaymentResponse>> PostPaymentAsync(
         [FromBody] PostPaymentRequest request,
-        CancellationToken cancellationToken)
+        [FromHeader(Name = "Idempotency-Key")] string? idempotencyKey = null,
+        CancellationToken cancellationToken = default)
     {
-        var result = await paymentService.ProcessPaymentAsync(request, cancellationToken);
+        var result = await paymentService.ProcessPaymentAsync(request, idempotencyKey, cancellationToken);
 
         if (!result.IsValid)
         {
             return ValidationProblem(new ValidationProblemDetails(result.ValidationErrors!));
+        }
+
+        if (result.IsIdempotentReplay)
+        {
+            return Ok(result.Payment);
         }
 
         return CreatedAtRoute("GetPayment", new { id = result.Payment!.Id }, result.Payment);

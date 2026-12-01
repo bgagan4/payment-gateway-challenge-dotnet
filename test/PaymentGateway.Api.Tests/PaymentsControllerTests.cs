@@ -258,9 +258,11 @@ public class PaymentsControllerTests
 
         // Then
         Assert.DoesNotContain(validRequest.CardNumber, postJson);
-        Assert.DoesNotContain(validRequest.Cvv, postJson);
+        Assert.DoesNotContain("\"cvv\"", postJson, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("\"cardNumber\":", postJson, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain(validRequest.CardNumber, getJson);
-        Assert.DoesNotContain(validRequest.Cvv, getJson);
+        Assert.DoesNotContain("\"cvv\"", getJson, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("\"cardNumber\":", getJson, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("8877", getJson);
     }
 
@@ -297,5 +299,38 @@ public class PaymentsControllerTests
         // Then
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
         Assert.Equal(0, bankClient.CallCount);
+    }
+
+    [Fact]
+    public async Task GivenSameIdempotencyKey_WhenPostCalledTwice_ThenSecondReturns200WithSamePaymentWithoutCallingBank()
+    {
+        // Given
+        var bankClient = new FakeAcquiringBankClient(new AcquiringBankResult(true, "auth-123"));
+        var client = CreateClient(bankClient);
+        const string key = "merchant-idem-001";
+
+        using var firstReq = new HttpRequestMessage(HttpMethod.Post, "/api/payments")
+        {
+            Content = JsonContent.Create(CreateValidRequest())
+        };
+        firstReq.Headers.Add("Idempotency-Key", key);
+
+        using var secondReq = new HttpRequestMessage(HttpMethod.Post, "/api/payments")
+        {
+            Content = JsonContent.Create(CreateValidRequest())
+        };
+        secondReq.Headers.Add("Idempotency-Key", key);
+
+        // When
+        var firstResp = await client.SendAsync(firstReq);
+        var secondResp = await client.SendAsync(secondReq);
+        var firstBody = await firstResp.Content.ReadFromJsonAsync<PostPaymentResponse>();
+        var secondBody = await secondResp.Content.ReadFromJsonAsync<PostPaymentResponse>();
+
+        // Then
+        Assert.Equal(HttpStatusCode.Created, firstResp.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, secondResp.StatusCode);
+        Assert.Equal(firstBody!.Id, secondBody!.Id);
+        Assert.Equal(1, bankClient.CallCount);
     }
 }

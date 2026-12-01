@@ -1,0 +1,26 @@
+meta {
+  name: 08 - Post Payment (Idempotent Replay)
+  type: http
+  seq: 8
+}
+
+post {
+  url: {{baseUrl}}/api/payments
+  body: json
+  auth: none
+}
+
+headers {
+  Idempotency-Key: demo-idem-key-001
+}
+
+body:json {
+  {
+    "cardNumber": "2222405343248877",
+    "expiryMonth": 12,
+    "expiryYear": 2027,
+    "currency": "GBP",
+    "amount": 1050,
+    "cvv": "042"
+  }
+}

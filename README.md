@@ -33,6 +33,8 @@ PaymentService (Validation -> Bank Call -> PAN Masking -> Storage -> Audit Log)
   * Only `CardNumberLastFour` (`string`, preserving leading zeros like `"0017"`) is stored and returned.
   * Full card numbers and CVVs are **never logged**; structured logs record only `PaymentId`, `Status`, `Amount`, `Currency`, `CardNumberLastFour`, `CorrelationId`, and `TraceId`.
 * **Deterministic Validation (`TimeProvider`):** Injecting `TimeProvider.System` allows unit and integration tests to pin the current date via `FakeTimeProvider`.
+* **Idempotency (`Idempotency-Key`):** Optional `Idempotency-Key` header on `POST /api/payments` prevents duplicate bank charges on retries (returns `200 OK` with the cached payment).
+* **Observability & Outcome Metrics:** `CorrelationIdMiddleware` unifies `X-Correlation-ID` with W3C `TraceId`/`SpanId`, and `PaymentService` emits a `payments.processed` metric (`IMeterFactory` `Counter<long>` tagged with `status` and `currency`).
 * **Enum Serialization & Shared Status Model:** `PaymentStatus` (`Authorized`, `Declined`, `Rejected`) serializes as strings via `JsonStringEnumConverter`. For a 2-endpoint service, sharing this enum directly on the response DTOs avoids unnecessary mapping boilerplate; in a larger multi-state payment lifecycle (e.g., `Pending3DS`, `RetryScheduled`), we would decouple internal domain states from the public API contract via an explicit mapper.
 
 ---
@@ -49,7 +51,7 @@ PaymentService (Validation -> Bank Call -> PAN Masking -> Storage -> Audit Log)
 ## Running & Testing
 
 ### 1. Run Automated Tests (No Docker Required)
-All 54 unit and `WebApplicationFactory` integration tests use isolated fakes in `test/PaymentGateway.Api.Tests/Fakes/`:
+All 57 unit and `WebApplicationFactory` integration tests use isolated fakes in `test/PaymentGateway.Api.Tests/Fakes/`:
 ```bash
 dotnet test
 ```
@@ -90,8 +92,8 @@ curl http://localhost:5001/api/payments/<payment-id>
 
 ## What I Would Add for Production
 * **Authentication & Authorization:** Enforce merchant authentication (OAuth 2.0 / API Keys) at the API Gateway / Edge, plus tenant-scoped authorization so a merchant can only retrieve payments belonging to their own `MerchantId`.
-* **Idempotency:** Accept an `Idempotency-Key` header backed by Redis (`SET NX` + TTL) and a unique database constraint on `(MerchantId, IdempotencyKey)` to prevent duplicate charges on network retries.
+* **Idempotency at Scale:** Evolve in-memory `Idempotency-Key` tracking to Redis (`SET NX` + TTL) backed by a database `Pending` row and unique `(MerchantId, IdempotencyKey)` constraint to handle concurrent in-flight races across replicas.
 * **Resilience Policies:** Add Polly circuit breakers and bounded retries with jitter on `AcquiringBankClient` (only for safe/idempotent or read operations).
 * **Persistence & Outbox:** Replace `ConcurrentDictionary` with PostgreSQL/SQL Server and a Transactional Outbox for reliable event publishing (`PaymentAuthorized` / `PaymentDeclined`).
-* **OpenTelemetry Exporter:** Wire `OpenTelemetry.Exporter.OpenTelemetryProtocol` to export traces and RED/USE metrics to Datadog/Grafana.
+* **OpenTelemetry Exporter & Load Testing:** Wire `OpenTelemetry.Exporter.OpenTelemetryProtocol` to export traces and `payments.processed` / RED / USE metrics to Datadog/Grafana, and run `k6` sustained load tests to validate throughput and p99 latency.
 * **API Versioning:** Favor additive, backward-compatible changes first; introduce URL path (`/api/v1/payments`) or `Api-Version` header versioning when breaking contract changes are unavoidable.

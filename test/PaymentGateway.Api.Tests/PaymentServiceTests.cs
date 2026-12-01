@@ -1,9 +1,12 @@
+using System.Diagnostics.Metrics;
+
 using Microsoft.Extensions.Logging.Abstractions;
 
 using PaymentGateway.Api.Clients;
 using PaymentGateway.Api.Exceptions;
 using PaymentGateway.Api.Models;
 using PaymentGateway.Api.Models.Requests;
+using PaymentGateway.Api.Observability;
 using PaymentGateway.Api.Services;
 using PaymentGateway.Api.Tests.Fakes;
 
@@ -23,10 +26,22 @@ public class PaymentServiceTests
         Cvv = "042"
     };
 
-    private static PaymentService CreateSut(FakeAcquiringBankClient bankClient, PaymentsRepository repository)
+    private static PaymentService CreateSut(
+        FakeAcquiringBankClient bankClient,
+        PaymentsRepository repository,
+        IMeterFactory? meterFactory = null)
     {
         var validator = new PostPaymentRequestValidator(new FakeTimeProvider(FixedNow));
-        return new PaymentService(validator, bankClient, repository, NullLogger<PaymentService>.Instance);
+        var idempotencyStore = new InMemoryIdempotencyStore();
+        var metrics = new PaymentMetrics(meterFactory ?? new FakeMeterFactory());
+
+        return new PaymentService(
+            validator,
+            idempotencyStore,
+            bankClient,
+            repository,
+            metrics,
+            NullLogger<PaymentService>.Instance);
     }
 
     [Fact]
@@ -119,5 +134,60 @@ public class PaymentServiceTests
         Assert.Equal(created.Payment.Id, fetched.Id);
         Assert.Equal(PaymentStatus.Authorized, fetched.Status);
         Assert.Equal("0017", fetched.CardNumberLastFour);
+    }
+
+    [Fact]
+    public async Task GivenDuplicateIdempotencyKey_WhenProcessPaymentAsyncCalled_ThenReturnsCachedPaymentWithoutCallingBankAgain()
+    {
+        // Given
+        var bankClient = new FakeAcquiringBankClient(new AcquiringBankResult(true, "auth-1"));
+        var repository = new PaymentsRepository();
+        var sut = CreateSut(bankClient, repository);
+        const string idempotencyKey = "idem-key-123";
+
+        // When
+        var first = await sut.ProcessPaymentAsync(CreateValidRequest(), idempotencyKey);
+        var second = await sut.ProcessPaymentAsync(CreateValidRequest(), idempotencyKey);
+
+        // Then
+        Assert.False(first.IsIdempotentReplay);
+        Assert.True(second.IsIdempotentReplay);
+        Assert.Equal(first.Payment!.Id, second.Payment!.Id);
+        Assert.Equal(1, bankClient.CallCount);
+    }
+
+    [Fact]
+    public async Task GivenValidRequest_WhenProcessed_ThenRecordsPaymentOutcomeMetric()
+    {
+        // Given
+        using var meterFactory = new FakeMeterFactory();
+        var recordedTags = new List<KeyValuePair<string, object?>>();
+        long recordedValue = 0;
+
+        using var listener = new MeterListener();
+        listener.InstrumentPublished = (instrument, meterListener) =>
+        {
+            if (instrument.Name == "payments.processed")
+            {
+                meterListener.EnableMeasurementEvents(instrument);
+            }
+        };
+        listener.SetMeasurementEventCallback<long>((_, measurement, tags, _) =>
+        {
+            recordedValue += measurement;
+            recordedTags.AddRange(tags.ToArray());
+        });
+        listener.Start();
+
+        var bankClient = new FakeAcquiringBankClient(new AcquiringBankResult(true, "auth-1"));
+        var sut = CreateSut(bankClient, new PaymentsRepository(), meterFactory);
+
+        // When
+        await sut.ProcessPaymentAsync(CreateValidRequest());
+
+        // Then
+        Assert.Equal(1, recordedValue);
+        Assert.Contains(new KeyValuePair<string, object?>("status", "Authorized"), recordedTags);
+        Assert.Contains(new KeyValuePair<string, object?>("currency", "GBP"), recordedTags);
     }
 }

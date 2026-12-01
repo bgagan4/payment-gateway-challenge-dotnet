@@ -1,30 +1,46 @@
+using Microsoft.Extensions.Logging;
+
 using PaymentGateway.Api.Clients;
 using PaymentGateway.Api.Models;
 using PaymentGateway.Api.Models.Requests;
 using PaymentGateway.Api.Models.Responses;
+using PaymentGateway.Api.Observability;
 
 namespace PaymentGateway.Api.Services;
 
 public class PaymentService(
     IPostPaymentRequestValidator validator,
+    IIdempotencyStore idempotencyStore,
     IAcquiringBankClient acquiringBankClient,
     IPaymentsRepository paymentsRepository,
+    IPaymentMetrics paymentMetrics,
     ILogger<PaymentService> logger) : IPaymentService
 {
     // Kept PostPaymentRequest directly to avoid 1-to-1 DTO mapping boilerplate in this 2-endpoint API;
     // in a multi-transport system (e.g., REST + gRPC/SQS), map to an internal ProcessPaymentCommand at the boundary.
-    // In production: enforce Idempotency-Key (Redis SET NX + DB constraint) before calling the acquiring bank.
     public async Task<ProcessPaymentResult> ProcessPaymentAsync(
         PostPaymentRequest request,
+        string? idempotencyKey = null,
         CancellationToken cancellationToken = default)
     {
         var errors = validator.Validate(request);
         if (errors.Count > 0)
         {
+            paymentMetrics.RecordOutcome(PaymentStatus.Rejected, request.Currency);
             logger.LogWarning(
                 "Payment request rejected due to validation errors on fields: {InvalidFields}.",
                 string.Join(", ", errors.Keys));
             return new ProcessPaymentResult(false, null, errors);
+        }
+
+        if (!string.IsNullOrWhiteSpace(idempotencyKey))
+        {
+            var existing = await idempotencyStore.GetAsync(idempotencyKey, cancellationToken);
+            if (existing is not null)
+            {
+                logger.LogInformation("Returning cached payment {PaymentId} for idempotency replay.", existing.Id);
+                return new ProcessPaymentResult(true, existing, null, IsIdempotentReplay: true);
+            }
         }
 
         var bankRequest = new AcquiringBankPaymentRequest(
@@ -52,6 +68,13 @@ public class PaymentService(
         // In production: persist a Pending record *before* calling the bank, then update to Authorized/Declined
         // (backed by Idempotency-Key, reconciliation jobs, or a compensating Void reversal on failure).
         await paymentsRepository.AddAsync(payment, cancellationToken);
+
+        if (!string.IsNullOrWhiteSpace(idempotencyKey))
+        {
+            await idempotencyStore.SaveAsync(idempotencyKey, payment, cancellationToken);
+        }
+
+        paymentMetrics.RecordOutcome(payment.Status, payment.Currency);
 
         logger.LogInformation(
             "Processed payment {PaymentId} with status {Status} for {Amount} {Currency} (card ending {CardLastFour}).",

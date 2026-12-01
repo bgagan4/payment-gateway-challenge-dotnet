@@ -16,13 +16,15 @@ CorrelationIdMiddleware (X-Correlation-ID + W3C TraceId / SpanId log scope)
 GlobalExceptionHandler (IExceptionHandler -> RFC 9457 ProblemDetails on 502 / 500)
        │
        ▼
-PaymentsController (POST /api/payments -> 201 Created, GET /api/payments/{id})
+PaymentsController (POST /api/payments -> 201 Created / 200 Replay, GET /api/payments/{id})
        │
        ▼
-PaymentService (Validation -> Bank Call -> PAN Masking -> Storage -> Audit Log)
+PaymentService (Validate -> Idempotency Check -> Bank Call -> Mask -> Store -> Metrics & Log)
    ├── PostPaymentRequestValidator (Injects TimeProvider for deterministic expiry checks)
+   ├── InMemoryIdempotencyStore (IIdempotencyStore deduplicating retries via Idempotency-Key)
    ├── AcquiringBankClient (Typed HttpClient ACL translating to snake_case bank API)
-   └── PaymentsRepository (Thread-safe ConcurrentDictionary in-memory store)
+   ├── PaymentsRepository (Thread-safe ConcurrentDictionary in-memory store)
+   └── PaymentMetrics (IPaymentMetrics emitting payments.processed via IMeterFactory)
 ```
 
 ### Key Choices
@@ -33,8 +35,14 @@ PaymentService (Validation -> Bank Call -> PAN Masking -> Storage -> Audit Log)
   * Only `CardNumberLastFour` (`string`, preserving leading zeros like `"0017"`) is stored and returned.
   * Full card numbers and CVVs are **never logged**; structured logs record only `PaymentId`, `Status`, `Amount`, `Currency`, `CardNumberLastFour`, `CorrelationId`, and `TraceId`.
 * **Deterministic Validation (`TimeProvider`):** Injecting `TimeProvider.System` allows unit and integration tests to pin the current date via `FakeTimeProvider`.
-* **Idempotency (`Idempotency-Key`):** Optional `Idempotency-Key` header on `POST /api/payments` prevents duplicate bank charges on retries (returns `200 OK` with the cached payment).
-* **Observability & Outcome Metrics:** `CorrelationIdMiddleware` unifies `X-Correlation-ID` with W3C `TraceId`/`SpanId`, and `PaymentService` emits a `payments.processed` metric (`IMeterFactory` `Counter<long>` tagged with `status` and `currency`).
+* **Idempotency (`IIdempotencyStore` / `Idempotency-Key`):**
+  * Callers can pass an optional `Idempotency-Key` HTTP header on `POST /api/payments`.
+  * The first valid request executes against the bank, persists the masked result, and returns `201 Created` (`Location` header).
+  * Subsequent retries with the same `Idempotency-Key` short-circuit via `InMemoryIdempotencyStore` and return `200 OK` with the cached response—never calling the acquiring bank a second time.
+* **Observability & Outcome Metrics (`Observability/PaymentMetrics.cs`):**
+  * `CorrelationIdMiddleware` unifies `X-Correlation-ID` with W3C `TraceId` / `SpanId` in `ILogger.BeginScope` (and `HttpClient` automatically propagates `traceparent` to the bank simulator).
+  * `PaymentMetrics` uses .NET's built-in `IMeterFactory` (`Meter("PaymentGateway.Api")`) to emit a `payments.processed` `Counter<long>` tagged with `status` (`Authorized`, `Declined`, `Rejected`) and `currency` (`GBP`, `USD`, `EUR`).
+  * Verified in automated tests via `MeterListener` (`PaymentServiceTests`), watchable locally via `dotnet-counters monitor -n PaymentGateway.Api --counters PaymentGateway.Api`, and ready for OpenTelemetry OTLP export in production.
 * **Enum Serialization & Shared Status Model:** `PaymentStatus` (`Authorized`, `Declined`, `Rejected`) serializes as strings via `JsonStringEnumConverter`. For a 2-endpoint service, sharing this enum directly on the response DTOs avoids unnecessary mapping boilerplate; in a larger multi-state payment lifecycle (e.g., `Pending3DS`, `RetryScheduled`), we would decouple internal domain states from the public API contract via an explicit mapper.
 
 ---
@@ -62,7 +70,7 @@ docker compose up --build
 ```
 * **Payment Gateway API:** `http://localhost:5001` (Swagger UI: `http://localhost:5001/swagger`, Health: `http://localhost:5001/health`)
 * **Bank Simulator:** `http://localhost:8080`
-* **Bruno Collection:** Open `bruno/` with the `Local` environment to run all 7 pre-configured scenarios (`01-Health` through `07-Get-Payment-NotFound-404`).
+* **Bruno Collection:** Open `bruno/` with the `Local` environment to run all 8 pre-configured scenarios (`01-Health` through `08-Post-Payment-Idempotent-Replay`).
 
 ### 3. Run API Locally Against Simulator
 ```bash
@@ -73,8 +81,10 @@ dotnet run --project src/PaymentGateway.Api
 ### Example Requests
 ```bash
 # Process a payment (ending in odd digit -> Authorized; even -> Declined; 0 -> 502)
+# Including Idempotency-Key ensures retries return 200 OK with the cached payment
 curl -X POST http://localhost:5001/api/payments \
   -H "Content-Type: application/json" \
+  -H "Idempotency-Key: demo-idem-key-001" \
   -d '{
     "cardNumber": "2222405343248877",
     "expiryMonth": 12,
